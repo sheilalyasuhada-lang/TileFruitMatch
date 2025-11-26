@@ -1,0 +1,432 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { RefreshCw, Play, Trophy, Sparkles, Zap } from 'lucide-react';
+
+// --- KONFIGURASI GAME ---
+const TRAY_CAPACITY = 7;
+// Menambahkan lebih banyak jenis buah (total 20 jenis)
+const FRUIT_TYPES = [
+  '🍎', '🍌', '🍇', '🍊', '🍓', '🍑', '🍍', '🥝', '🍒', '🍋',
+  '🍈', '🍉', '🍐', '🍏', '🥭', '🥥', '🥑', '🫐', '🍅', '🍆'
+];
+const COMBO_TIMEOUT = 3000; // Waktu dalam ms untuk menjaga combo tetap hidup
+
+// --- UTILS ---
+const generateLayout = () => {
+  const layout = [];
+  let idCounter = 0;
+  // Layer 0 (Dasar - Luas)
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 5; c++) {
+      layout.push({ id: idCounter++, r, c, z: 0 });
+    }
+  }
+  // Layer 1 (Tengah)
+  for (let r = 0; r < 5; r++) {
+    for (let c = 0; c < 4; c++) {
+      layout.push({ id: idCounter++, r: r + 0.5, c: c + 0.5, z: 1 });
+    }
+  }
+  // Layer 2 (Puncak)
+  for (let r = 1; r < 4; r++) {
+    for (let c = 1; c < 3; c++) {
+      layout.push({ id: idCounter++, r: r + 0.5, c: c + 0.5, z: 2 });
+    }
+  }
+  return layout;
+};
+
+export default function App() {
+  const [tiles, setTiles] = useState([]);
+  const [tray, setTray] = useState([]);
+  const [gameState, setGameState] = useState('start'); 
+  const [score, setScore] = useState(0);
+  const [highScore, setHighScore] = useState(0);
+  const [level, setLevel] = useState(1);
+  const [shakingTile, setShakingTile] = useState(null);
+  
+  // Effects State
+  const [particles, setParticles] = useState([]);
+  const [floatingTexts, setFloatingTexts] = useState([]);
+  const [combo, setCombo] = useState(1);
+  const comboTimerRef = useRef(null);
+
+  // Load High Score
+  useEffect(() => {
+    const saved = localStorage.getItem('tileMatchHighScore');
+    if (saved) setHighScore(parseInt(saved));
+  }, []);
+
+  // Save High Score
+  useEffect(() => {
+    if (score > highScore) {
+      setHighScore(score);
+      localStorage.setItem('tileMatchHighScore', score);
+    }
+  }, [score, highScore]);
+
+  // --- LOGIKA INITIALISASI ---
+  const startLevel = useCallback(() => {
+    const layout = generateLayout();
+    const totalTiles = layout.length;
+    let activeTilesCount = totalTiles - (totalTiles % 3);
+    const activeLayout = layout.slice(0, activeTilesCount);
+
+    const typeCount = Math.min(FRUIT_TYPES.length, 4 + Math.floor(level / 2));
+    const levelFruits = FRUIT_TYPES.slice(0, typeCount);
+
+    let pool = [];
+    const setsNeeded = activeTilesCount / 3;
+    for (let i = 0; i < setsNeeded; i++) {
+      const fruit = levelFruits[i % typeCount];
+      pool.push(fruit, fruit, fruit);
+    }
+    pool.sort(() => Math.random() - 0.5);
+
+    const newTiles = activeLayout.map((pos, idx) => ({
+      ...pos,
+      content: pool[idx],
+      isClickable: true,
+      isVisible: true
+    }));
+
+    setTiles(calculateClickability(newTiles));
+    setTray([]);
+    setGameState('playing');
+    setCombo(1);
+  }, [level]);
+
+  const resetGame = () => {
+    setScore(0);
+    setLevel(1);
+    setCombo(1);
+    startLevel();
+  };
+
+  // --- LOGIKA GAME ---
+  const calculateClickability = (currentTiles) => {
+    return currentTiles.map(tile => {
+      if (!tile.isVisible) return tile;
+      const isCovered = currentTiles.some(other => 
+        other.isVisible && 
+        other.z > tile.z && 
+        Math.abs(other.r - tile.r) < 0.9 && 
+        Math.abs(other.c - tile.c) < 0.9
+      );
+      return { ...tile, isClickable: !isCovered };
+    });
+  };
+
+  const handleTileClick = (clickedTile) => {
+    if (gameState !== 'playing') return;
+    
+    // Efek Shake jika terkunci
+    if (!clickedTile.isClickable) {
+        setShakingTile(clickedTile.id);
+        setTimeout(() => setShakingTile(null), 300);
+        return;
+    }
+    if (tray.length >= TRAY_CAPACITY) return;
+
+    // Pindahkan ke tray
+    const updatedTiles = tiles.map(t => 
+      t.id === clickedTile.id ? { ...t, isVisible: false } : t
+    );
+    
+    const recalcedTiles = calculateClickability(updatedTiles);
+    setTiles(recalcedTiles);
+
+    const newTray = [...tray, clickedTile];
+    setTray(newTray);
+
+    checkMatch(newTray, recalcedTiles);
+  };
+
+  const checkMatch = (currentTray, currentTiles) => {
+    const counts = {};
+    currentTray.forEach(t => {
+      counts[t.content] = (counts[t.content] || 0) + 1;
+    });
+
+    const matchContent = Object.keys(counts).find(key => counts[key] === 3);
+
+    if (matchContent) {
+      setTimeout(() => {
+        // --- LOGIKA MATCH & SCORE ---
+        const filteredTray = currentTray.filter(t => t.content !== matchContent);
+        setTray(filteredTray);
+        
+        // Hitung Score dengan Combo
+        const basePoints = 100;
+        const addedScore = basePoints * combo;
+        setScore(prev => prev + addedScore);
+        
+        // Trigger Effects
+        triggerFloatingText(addedScore, combo);
+        triggerParticles(matchContent);
+
+        // Update Combo
+        setCombo(prev => prev + 1);
+        if (comboTimerRef.current) clearTimeout(comboTimerRef.current);
+        comboTimerRef.current = setTimeout(() => {
+          setCombo(1);
+        }, COMBO_TIMEOUT);
+
+        // Cek Win
+        const remainingTiles = currentTiles.filter(t => t.isVisible).length;
+        if (remainingTiles === 0 && filteredTray.length === 0) {
+          setGameState('won');
+        }
+      }, 250); // Sedikit delay agar user melihat tile masuk dulu
+    } else {
+      // Cek Lose
+      if (currentTray.length >= TRAY_CAPACITY) {
+        setGameState('lost');
+      }
+    }
+  };
+
+  // --- EFFECT SYSTEMS ---
+  const triggerFloatingText = (amount, currentCombo) => {
+    const id = Date.now();
+    const text = currentCombo > 1 ? `+${amount} (x${currentCombo})` : `+${amount}`;
+    setFloatingTexts(prev => [...prev, { id, text }]);
+    setTimeout(() => {
+      setFloatingTexts(prev => prev.filter(item => item.id !== id));
+    }, 1000);
+  };
+
+  const triggerParticles = (emoji) => {
+    const newParticles = Array.from({ length: 8 }).map((_, i) => ({
+      id: Date.now() + i,
+      x: Math.random() * 200 - 100, // Spread acak
+      y: Math.random() * 100 - 150, // Meledak ke atas
+      emoji
+    }));
+    setParticles(prev => [...prev, ...newParticles]);
+    setTimeout(() => {
+      setParticles(prev => prev.filter(p => !newParticles.find(np => np.id === p.id)));
+    }, 800);
+  };
+
+  // Helper Styles
+  const getTileStyle = (tile) => {
+    const leftBase = 50; 
+    const topBase = 80;
+    const spacingX = 55;
+    const spacingY = 65;
+    return {
+      left: `${leftBase + tile.c * spacingX}px`,
+      top: `${topBase + tile.r * spacingY}px`,
+      zIndex: tile.z,
+    };
+  };
+
+  useEffect(() => {
+    if (gameState === 'start') {
+      startLevel();
+    }
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-indigo-100 via-purple-100 to-pink-100 font-sans select-none overflow-hidden touch-none">
+      
+      {/* --- HEADER --- */}
+      <div className="flex justify-between items-center p-4 max-w-md mx-auto relative z-10">
+        <div className="flex flex-col">
+            <div className="flex items-center gap-2 bg-white/80 backdrop-blur px-4 py-1.5 rounded-2xl shadow-sm border border-purple-200">
+            <Trophy className="text-yellow-500 w-4 h-4" />
+            <span className="font-bold text-purple-900 text-lg">{score}</span>
+            </div>
+            {highScore > 0 && (
+                <div className="text-xs text-purple-400 font-semibold ml-2 mt-1">High: {highScore}</div>
+            )}
+        </div>
+
+        <div className="flex items-center gap-2">
+            {combo > 1 && (
+                <div className="animate-pulse bg-gradient-to-r from-yellow-400 to-orange-500 text-white px-3 py-1 rounded-full text-sm font-black shadow-lg transform rotate-[-2deg]">
+                    COMBO x{combo}!
+                </div>
+            )}
+            <div className="bg-indigo-600 text-white px-3 py-1 rounded-full text-sm font-bold shadow-md">
+                Lv {level}
+            </div>
+            <button 
+            onClick={resetGame}
+            className="p-2 bg-white rounded-full shadow-md hover:bg-gray-50 active:scale-95 transition text-indigo-600 border border-indigo-100"
+            >
+            <RefreshCw className="w-5 h-5" />
+            </button>
+        </div>
+      </div>
+
+      {/* --- GAME AREA (BOARD) --- */}
+      <div className="relative w-full max-w-md mx-auto h-[450px] overflow-hidden mt-2">
+        <div className="absolute left-1/2 transform -translate-x-1/2 w-[350px] h-full">
+            {tiles.map(tile => (
+            tile.isVisible && (
+                <div
+                key={tile.id}
+                onClick={() => handleTileClick(tile)}
+                style={getTileStyle(tile)}
+                className={`
+                    absolute w-12 h-14 
+                    flex items-center justify-center text-2xl
+                    rounded-xl border-b-[5px] transition-all duration-200
+                    cursor-pointer shadow-sm
+                    ${tile.isClickable 
+                        ? 'bg-gradient-to-b from-white to-gray-50 border-gray-300 hover:-translate-y-1 hover:shadow-lg active:scale-95 z-10' 
+                        : 'bg-gray-800 border-gray-900 opacity-60 brightness-50 cursor-not-allowed grayscale'}
+                    ${shakingTile === tile.id ? 'animate-shake' : ''}
+                `}
+                >
+                <div className="transform transition-transform hover:scale-110">{tile.content}</div>
+                {/* Visual shine */}
+                {tile.isClickable && <div className="absolute top-1 right-1 w-2 h-2 bg-white rounded-full opacity-40"></div>}
+                </div>
+            )
+            ))}
+        </div>
+      </div>
+
+      {/* --- FLOATING TEXTS --- */}
+      <div className="fixed inset-0 pointer-events-none z-50 flex justify-center items-end pb-32">
+          {floatingTexts.map(ft => (
+              <div key={ft.id} className="absolute animate-float-up text-3xl font-black text-amber-500 drop-shadow-lg stroke-white" style={{ textShadow: '2px 2px 0 #fff' }}>
+                  {ft.text}
+              </div>
+          ))}
+      </div>
+
+      {/* --- TRAY AREA --- */}
+      <div className="fixed bottom-0 left-0 w-full z-20">
+         {/* Particles Container (Absolute di tengah tray) */}
+         <div className="absolute left-1/2 bottom-20 transform -translate-x-1/2 w-full max-w-md pointer-events-none">
+             {particles.map(p => (
+                 <div 
+                    key={p.id} 
+                    className="absolute text-2xl animate-particle"
+                    style={{ 
+                        left: '50%', 
+                        bottom: '0',
+                        '--x': `${p.x}px`, 
+                        '--y': `${p.y}px` 
+                    }}
+                 >
+                     {p.emoji}
+                 </div>
+             ))}
+         </div>
+
+        <div className="max-w-md mx-auto p-4">
+            <div className="bg-white/90 backdrop-blur-xl border-2 border-indigo-200 rounded-3xl shadow-[0_-10px_40px_rgba(0,0,0,0.1)] p-4 relative overflow-hidden">
+                {/* Progress bar visual for capacity */}
+                <div 
+                    className={`absolute bottom-0 left-0 h-1 transition-all duration-300 ${tray.length >= 5 ? 'bg-red-500' : 'bg-indigo-400'}`} 
+                    style={{ width: `${(tray.length / TRAY_CAPACITY) * 100}%` }}
+                />
+
+                <div className="flex items-center justify-center gap-2 min-h-[64px]">
+                {tray.map((tile, index) => (
+                    <div 
+                    key={`${tile.id}-tray-${index}`}
+                    className="w-11 h-12 bg-white rounded-lg border-b-4 border-indigo-100 shadow-md flex items-center justify-center text-2xl animate-pop-in shrink-0 relative"
+                    >
+                    {tile.content}
+                    </div>
+                ))}
+                {/* Ghost slots */}
+                {Array.from({ length: Math.max(0, TRAY_CAPACITY - tray.length) }).map((_, i) => (
+                    <div key={`ghost-${i}`} className="w-11 h-12 rounded-lg border-2 border-dashed border-indigo-100/50 shrink-0" />
+                ))}
+                </div>
+            </div>
+        </div>
+      </div>
+
+      {/* --- MODAL RESULTS --- */}
+      {(gameState === 'won' || gameState === 'lost') && (
+        <div className="fixed inset-0 bg-indigo-900/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-[2rem] p-8 max-w-sm w-full text-center shadow-2xl animate-bounce-in border-4 border-indigo-50 relative overflow-hidden">
+            {/* Background decoration */}
+            <div className="absolute -top-10 -right-10 w-32 h-32 bg-yellow-200 rounded-full opacity-20 blur-2xl"></div>
+            <div className="absolute -bottom-10 -left-10 w-32 h-32 bg-purple-200 rounded-full opacity-20 blur-2xl"></div>
+
+            {gameState === 'won' ? (
+              <>
+                <div className="text-7xl mb-2 animate-pulse">🌟</div>
+                <h2 className="text-3xl font-black text-indigo-800 mb-1">Level Selesai!</h2>
+                <div className="text-indigo-400 font-medium mb-6">Skor kamu luar biasa</div>
+                
+                <div className="bg-indigo-50 rounded-2xl p-4 mb-8">
+                    <div className="text-sm text-indigo-400 uppercase tracking-wider font-bold mb-1">Total Skor</div>
+                    <div className="text-5xl font-black text-transparent bg-clip-text bg-gradient-to-br from-indigo-600 to-purple-600">
+                        {score}
+                    </div>
+                </div>
+
+                <button 
+                  onClick={() => {
+                      setLevel(l => l + 1);
+                      startLevel();
+                  }}
+                  className="w-full py-4 bg-gradient-to-r from-green-400 to-emerald-600 hover:from-green-500 hover:to-emerald-700 text-white rounded-xl font-bold text-lg shadow-lg hover:shadow-xl hover:-translate-y-1 transition-all flex items-center justify-center gap-2"
+                >
+                  <Play className="fill-current w-5 h-5" /> Lanjut Level {level + 1}
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="text-7xl mb-4 grayscale opacity-80">🥀</div>
+                <h2 className="text-3xl font-black text-gray-700 mb-2">Nampan Penuh!</h2>
+                <p className="text-gray-500 mb-6">Jangan menyerah, coba strategi lain.</p>
+                <div className="text-2xl font-bold text-gray-400 mb-8 border-b-2 border-gray-100 pb-4">Skor: {score}</div>
+                <button 
+                  onClick={resetGame}
+                  className="w-full py-4 bg-gray-800 hover:bg-gray-900 text-white rounded-xl font-bold text-lg shadow-lg hover:shadow-xl transition-all flex items-center justify-center gap-2"
+                >
+                  <RefreshCw className="w-5 h-5" /> Coba Lagi
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      <style jsx global>{`
+        @keyframes pop-in {
+          0% { transform: scale(0); opacity: 0; }
+          80% { transform: scale(1.1); }
+          100% { transform: scale(1); opacity: 1; }
+        }
+        .animate-pop-in { animation: pop-in 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); }
+        
+        @keyframes float-up {
+            0% { transform: translateY(0) scale(0.5); opacity: 0; }
+            20% { transform: translateY(-20px) scale(1.2); opacity: 1; }
+            100% { transform: translateY(-100px) scale(1); opacity: 0; }
+        }
+        .animate-float-up { animation: float-up 0.8s ease-out forwards; }
+
+        @keyframes particle {
+            0% { transform: translate(0, 0) scale(1); opacity: 1; }
+            100% { transform: translate(var(--x), var(--y)) scale(0); opacity: 0; }
+        }
+        .animate-particle { animation: particle 0.6s ease-out forwards; }
+
+        @keyframes bounce-in {
+          0% { transform: scale(0.8); opacity: 0; }
+          100% { transform: scale(1); opacity: 1; }
+        }
+        .animate-bounce-in { animation: bounce-in 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-5px) rotate(-5deg); }
+            75% { transform: translateX(5px) rotate(5deg); }
+        }
+        .animate-shake { animation: shake 0.3s ease-in-out; }
+      `}</style>
+    </div>
+  );
+}
